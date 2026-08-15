@@ -1,29 +1,22 @@
 import os
 from flask import Flask, render_template, request, redirect, url_for, session, flash
-from flask_mysqldb import MySQL
+from flask_mysqldb import MySQL  # Updated import
 from flask_bcrypt import Bcrypt
 import matplotlib
+matplotlib.use('Agg')  # Set non-GUI backend before importing pyplot
 import matplotlib.pyplot as plt
-from resume_parser import parse_resume, get_job_description, calculate_similarity, find_non_matching_skills, calculate_ats_score
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from webdriver_manager.chrome import ChromeDriverManager
+from resume_parser import parse_resume, get_job_description, calculate_similarity, find_non_matching_skills
 
-# Use Agg backend for Matplotlib
-matplotlib.use('Agg')
 
 # Initialize Flask app
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'your-default-secret')
+app.secret_key = 'Ankit@1234'
 
 app.config['MYSQL_HOST'] = 'localhost'
 app.config['MYSQL_USER'] = 'root'
 app.config['MYSQL_PASSWORD'] = 'Jharkhand4'
-app.config['MYSQL_DB'] = 'Resume_Project'
+app.config['MYSQL_DB'] = 'DAML'  # <-- Fix: Use 'MYSQL_DB' instead of 'MYSQL_DATABASE'
+
 
 mysql = MySQL(app)
 bcrypt = Bcrypt(app)
@@ -34,72 +27,8 @@ similarity_scores = []
 pie_chart_images = []
 non_matching_skills_list = []
 
-# Admin credentials (hashed for better security)
-ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD_HASH = bcrypt.generate_password_hash("admin123").decode('utf-8')
-
-def scrape_jobs(job_title, job_location):
-    print(f"Scraping jobs for: {job_title} in {job_location}")
-
-    if not job_title:
-        job_title = ""
-    if not job_location:
-        job_location = ""
-
-    job_title = job_title.replace(" ", "%20")  # URL encode spaces
-    job_location = job_location.replace(" ", "%20")  # URL encode spaces
-    url = f"https://www.linkedin.com/jobs/search?keywords={job_title}&location={job_location}"
-
-    options = Options()
-    options.add_argument("--headless")  # Run in headless mode
-    options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
-    service = Service(ChromeDriverManager().install())
-    driver = webdriver.Chrome(service=service, options=options)
-    driver.get(url)
-
-    jobs = []
-    try:
-        WebDriverWait(driver, 10).until(EC.presence_of_element_located((By.CLASS_NAME, 'base-card')))
-        job_cards = driver.find_elements(By.CLASS_NAME, 'base-card')[:10]
-
-        for card in job_cards:
-            try:
-                title_element = card.find_element(By.CLASS_NAME, "base-search-card__title")
-                company_element = card.find_element(By.CLASS_NAME, "base-search-card__subtitle")
-                location_element = card.find_element(By.CLASS_NAME, "job-search-card__location")
-                link_element = card.find_element(By.TAG_NAME, "a")
-
-                title = title_element.text.strip() if title_element else "N/A"
-                company = company_element.text.strip() if company_element else "N/A"
-                location = location_element.text.strip() if location_element else "N/A"
-                link = link_element.get_attribute("href") if link_element else "#"
-
-                if title != "N/A" and company != "N/A":  # Avoid empty job entries
-                    jobs.append({"title": title, "company": company, "location": location, "link": link})
-                else:
-                    print("Skipping incomplete job listing.")
-
-            except Exception as e:
-                print(f"Error extracting job data: {e}")
-
-    except Exception as e:
-        print(f"Error fetching job listings: {e}")
-
-    driver.quit()
-    return jobs
-@app.route("/filter", methods=["GET", "POST"])
-def home():
-    jobs = []
-    if request.method == "POST":
-        job_title = request.form.get("job_title")
-        job_location = request.form.get("job_location")  # Get location input
-        jobs = scrape_jobs(job_title, job_location)
-    
-    return render_template("filter.html", jobs=jobs)
+# Switch backend for matplotlib to 'Agg'
+plt.switch_backend('Agg')
 
 # Add admin credentials (can be stored in the database for production)
 ADMIN_USERNAME = 'admin'
@@ -158,6 +87,9 @@ def signup():
 
     return render_template('signup.html', email_exists=False)
 
+
+
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
@@ -190,7 +122,6 @@ def logout():
     flash('You have successfully logged out.', 'success')
     return redirect(url_for('login'))
 
-# Modify the index route in app.py to include ATS score
 @app.route('/', methods=['GET', 'POST'])
 def index():
     if 'loggedin' not in session:
@@ -198,92 +129,63 @@ def index():
 
     global resume_details, similarity_scores, pie_chart_images, non_matching_skills_list
 
-    selected_job_urls = []  # Store selected job URLs
-
     if request.method == 'POST':
-        if 'search_jobs' in request.form:  # When the user searches for jobs
-            job_title = request.form.get("job_title")
-            job_location = request.form.get("job_location")
+        job_url = request.form['job_url']
+        resumes = request.files.getlist('resumes')
 
-            # Get jobs based on the filter
-            jobs = scrape_jobs(job_title, job_location)
+        # Clear previous results
+        resume_details.clear()
+        similarity_scores.clear()
+        pie_chart_images.clear()
+        non_matching_skills_list.clear()
 
-            # Store only the top 5 job URLs
-            selected_job_urls = [job["link"] for job in jobs[:1]]
+        job_description = get_job_description(job_url)
 
-            # Store in session for later use
-            session["selected_job_urls"] = selected_job_urls
+        for idx, resume in enumerate(resumes):
+             # Determine the file type
+            file_type = resume.filename.split('.')[-1].lower()
+            if file_type not in ['pdf', 'docx']:
+                continue  # Skip unsupported file types
 
-            flash("Top 5 job descriptions selected automatically!", "success")
+            details = parse_resume(resume,file_type)
+            resume_details.append(details)
 
-        elif 'upload_resumes' in request.form:  # When the user uploads resumes
-            resumes = request.files.getlist('resumes')
+            ## Calculate similarity and evaluation metrics for each resume
+            skills_score, education_score, overall_score, precision, recall, f1 = calculate_similarity(details, job_description)
+            similarity_scores.append({
+                'skills_score': skills_score,
+                'education_score': education_score,
+                'overall_score': overall_score,
+                'precision': precision,
+                'recall': recall,
+                'f1': f1
+                })
 
-            # Clear previous results
-            resume_details.clear()
-            similarity_scores.clear()
-            pie_chart_images.clear()
-            non_matching_skills_list.clear()
+            # Find non-matching skills
+            non_matching_skills = find_non_matching_skills(details['skills'], job_description)
+            non_matching_skills_list.append(non_matching_skills)
 
-            if "selected_job_urls" in session:
-                selected_job_urls = session["selected_job_urls"]
-            else:
-                flash("No jobs selected. Please search for jobs first.", "danger")
-                return redirect(url_for('index'))
+            # Generate pie chart
+            labels = ['Similarity', 'Difference']
+            sizes = [overall_score, 100 - overall_score]
+            colors = ['#D5AAFF', '#4ECDC4']
 
-            for job_url in selected_job_urls:
-                job_description = get_job_description(job_url)
+            plt.figure(figsize=(6, 6))
+            plt.pie(sizes, labels=labels, colors=colors, autopct='%1.1f%%', startangle=140)
+            plt.axis('equal')
 
-                for idx, resume in enumerate(resumes):
-                    file_type = resume.filename.split('.')[-1].lower()
-                    if file_type not in ['pdf', 'docx']:
-                        continue  # Skip unsupported file types
+            # Save the pie chart as an image in the static folder
+            chart_filename = f'similarity_pie_chart_{idx}.png'
+            chart_path = os.path.join('static', chart_filename)
+            plt.savefig(chart_path)
+            plt.close()
 
-                    details = parse_resume(resume, file_type)
-                    resume_details.append(details)
+            # Store the path for rendering
+            pie_chart_images.append(chart_filename)
 
-                    # Calculate similarity
-                    skills_score, education_score, beart_score,sbert_score,overall_score, precision, recall, f1 = calculate_similarity(details, job_description)
-                    
-                    # Calculate ATS score
-                    ats_score = calculate_ats_score(precision, recall, f1)
+        return redirect(url_for('candidate_details'))
 
-                    similarity_scores.append({
-        'skills_score': skills_score,
-        'education_score': education_score,
-        'beart_score': beart_score,  # Add BEART score
-        'sbert_score': sbert_score,
-        'overall_score': overall_score,
-        'precision': precision,
-        'recall': recall,
-        'f1': f1,
-        'ATS Score': ats_score
-    })
-
-                    # Find non-matching skills
-                    non_matching_skills = find_non_matching_skills(details['skills'], job_description)
-                    non_matching_skills_list.append(non_matching_skills)
-
-                    # Generate pie chart
-                    labels = ['Similarity', 'Difference']
-                    sizes = [overall_score, 100 - overall_score]
-                    colors = ['#D5AAFF', '#4ECDC4']
-
-                    plt.figure(figsize=(6, 6))
-                    plt.pie(sizes, labels=labels, colors=colors, autopct='%1.1f%%', startangle=140)
-                    plt.axis('equal')
-
-                    # Save the pie chart
-                    chart_filename = f'similarity_pie_chart_{idx}.png'
-                    chart_path = os.path.join('static', chart_filename)
-                    plt.savefig(chart_path)
-                    plt.close()
-
-                    pie_chart_images.append(chart_filename)
-
-            return redirect(url_for('candidate_details'))
-
-    return render_template('index.html', selected_job_urls=selected_job_urls)
+    return render_template('index.html')
 
 @app.route('/candidate_details')
 def candidate_details():
