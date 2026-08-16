@@ -17,7 +17,7 @@ Automated Resume Parsing – A tool that extracts and organizes key information 
 
 1. **Clone the repository:**
    ```bash
-   git clone <your-repository-url>
+   git clone https://github.com/ankit-5002/Automated-Resume-Parser-
    cd Automated-Resume-Parser-
    ```
 
